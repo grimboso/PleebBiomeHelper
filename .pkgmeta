@@ -1,0 +1,11 @@
+package-as: PleebBiomeHelper
+enable-nolib-creation: no
+
+ignore:
+  - .github
+  - .gitattributes
+  - .gitignore
+  - README.md
+  - Media/PleebBiomeHelper-50.png
+  - Media/PleebBiomeHelper-512.png
+  - Media/PleebUI.png

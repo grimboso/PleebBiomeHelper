@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: PleebBiomeHelper
+## IconTexture: Interface\AddOns\PleebBiomeHelper\Media\Logo.tga
+## Notes: Biome and creature information, trinket swaps and equipment reminders for Forever.
+## Author: Pleeb
+## X-Curse-Project-ID: 1886132
+## X-License: MIT
+## Version: @project-version@
+## Category-enUS: PleebUI
+## OptionalDeps: PleebUI
+## SavedVariablesPerCharacter: PleebBiomeHelperDB
+
+PleebBiomeHelper.lua
+PleebGUI.lua
+PUI_BiomeData.lua
+PUI_BossTypes.lua
+Equipment.lua
+TrinketPanel.lua
