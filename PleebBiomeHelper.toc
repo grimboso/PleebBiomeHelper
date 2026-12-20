@@ -15,4 +15,5 @@ PleebGUI.lua
 PUI_BiomeData.lua
 PUI_BossTypes.lua
 Equipment.lua
+Theme.lua
 TrinketPanel.lua

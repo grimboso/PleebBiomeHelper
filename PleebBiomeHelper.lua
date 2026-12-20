@@ -4,7 +4,18 @@ ns.Client = { IsForever = interface >= 16000 and interface < 20000 }
 if not ns.Client.IsForever then return end
 
 ns.Pleebug = _G.LibStub and _G.LibStub("LibPleebug-1", true)
-if ns.Pleebug then ns.Pleebug:RegisterAddon(addonName, addonName) end
+if ns.Pleebug then
+  ns.Pleebug:RegisterAddon(addonName, addonName, {
+    PleebBiomeHelper = "Settings",
+    PUI_BiomeData = "Biomes",
+    Equipment = "Equipment reminders",
+    ["Equipment.OnTargetEvent"] = "Targets",
+    ["Equipment.OnVerificationEvent"] = "Biomes",
+    ["Equipment.MapChanged"] = "Biomes",
+    TrinketPanel = "Trinket panel",
+    Theme = "Appearance",
+  })
+end
 
 local api = _G.PleebUIAPI
 if api and api.GetBiomeServices then
@@ -15,11 +26,12 @@ local P = ns.Pleebug and ns.Pleebug:DropIn({})
 local settings = {
   { "trinketPanel", "Show trinket panel", true },
   { "trinketPanelSize", "Panel size (%)", 100 },
+  { "skin", "Skin", 1 },
   { "biomeEquipmentReminders", "Biome equipment reminders", true },
   { "bossEquipmentReminders", "Boss equipment reminders", true },
   { "equipmentTrinketsOnly", "Trinkets only", false },
 }
-local help = "Right-click an equipped trinket to use it, even in combat. Outside combat, hover over a slot and left-click a trinket to replace it. Hold Shift to keep the menu open. Alt-click to hide or restore a trinket. Hold Alt to reveal hidden trinkets."
+local help = "Right-click an equipped trinket to use it, even in combat. Outside combat, hold Alt over a slot and left-click a trinket to equip it there. Hold Shift to keep the menu open."
 local GUI
 local proxies, windows = {}, {}
 
@@ -28,6 +40,7 @@ local function RefreshControls(frame)
   for key, control in pairs(controls) do
     control:SetValue(db[key], false)
   end
+  ns.Theme.ApplyPreview(frame.preview, db.skin)
   controls.trinketPanelSize:SetEnabled(db.trinketPanel)
   controls.equipmentTrinketsOnly:SetEnabled(db.biomeEquipmentReminders or db.bossEquipmentReminders)
 end
@@ -37,7 +50,7 @@ local function SetOption(key, value)
   local db = ns.db
   if db[key] == value then return end
   db[key] = value
-  if key == "trinketPanel" or key == "trinketPanelSize" then
+  if key == "trinketPanel" or key == "trinketPanelSize" or key == "skin" then
     ns.ApplyTrinketPanel(db)
   else
     ns.Equipment.Configure(db)
@@ -53,12 +66,18 @@ local function RegisterGameOptions()
   for _, option in ipairs(settings) do
     local key, label, default = unpack(option)
     local slider = key == "trinketPanelSize"
-    local kind = slider and Settings.VarType.Number or Settings.VarType.Boolean
+    local kind = (slider or key == "skin") and Settings.VarType.Number or Settings.VarType.Boolean
     local setting = Settings.RegisterProxySetting(category, addonName .. "_" .. key, kind, label, default,
       function() return ns.db[key] end,
       function(value) SetOption(key, value) end)
     proxies[key] = setting
-    if slider then
+    if key == "skin" then
+      Settings.CreateDropdown(category, setting, function()
+        local options = Settings.CreateControlTextContainer()
+        for _, entry in ipairs(ns.Theme.entries) do options:Add(entry.value, entry.label) end
+        return options:GetData()
+      end, "Choose the trinket panel style.")
+    elseif slider then
       Settings.CreateSlider(category, setting, Settings.CreateSliderOptions(70, 160, 5), "Scale the entire panel.")
     else
       Settings.CreateCheckbox(category, setting, key == "trinketPanel" and help or nil)
@@ -75,7 +94,7 @@ local function OptionsWindow(mode)
   local frame = GUI.CreateOptionsWindow({
     name = standalone and "PleebBiomeHelperOptions" or nil,
     registerEscape = standalone,
-    width = 446, height = 496,
+    width = 446, height = 616,
     title = addonName,
     description = "Biome, target type and equipment reminders",
     icon = "Interface\\AddOns\\PleebBiomeHelper\\Media\\Logo.tga",
@@ -97,18 +116,30 @@ local function OptionsWindow(mode)
   local content = frame.content
   local panel = GUI.CreateLabel(content, { text = "Trinket panel", color = "accent", size = 14 })
   panel:SetPoint("TOPLEFT", 18, -16)
+  local appearance = GUI.CreateLabel(content, { text = "Appearance", color = "accent", size = 14 })
+  appearance:SetPoint("TOPLEFT", 18, -146)
+  frame.preview = ns.Theme.CreatePreview(content)
+  frame.preview:SetPoint("TOPLEFT", 18, -213)
   local reminders = GUI.CreateLabel(content, { text = "Equipment reminders", color = "accent", size = 14 })
-  reminders:SetPoint("TOPLEFT", 18, -156)
+  reminders:SetPoint("TOPLEFT", 18, -286)
 
   local controls = {}
   frame.controls = controls
-  local reminderY = -183
+  local reminderY = -313
   for _, option in ipairs(settings) do
     local key, label = option[1], option[2]
     local function ChangeSetting(value)
       proxies[key]:SetValue(value)
     end
-    if key == "trinketPanelSize" then
+    if key == "skin" then
+      local dropdown = GUI.CreateDropdown(content, {
+        label = label, width = 216, entries = ns.Theme.entries, onSelect = ChangeSetting,
+        getDisplayText = function(index) return ns.Theme.entries[index].label end,
+      })
+      dropdown.label:SetPoint("LEFT", content, "TOPLEFT", 18, -186)
+      dropdown:SetPoint("TOPLEFT", 78, -173)
+      controls[key] = dropdown
+    elseif key == "trinketPanelSize" then
       local slider = GUI.CreateSlider(content, {
         width = 360, min = 70, max = 160, step = 5,
         formatValue = function(value) return "Panel size   " .. value .. "%" end,
@@ -128,7 +159,7 @@ local function OptionsWindow(mode)
     end
   end
   local instructions = GUI.CreateLabel(content, { text = help, size = 11, wordWrap = true, color = "muted" })
-  instructions:SetPoint("TOPLEFT", 18, -284)
+  instructions:SetPoint("TOPLEFT", 18, -409)
   instructions:SetPoint("RIGHT", content, "RIGHT", -18, 0)
   return frame
 end
@@ -151,8 +182,8 @@ local function Initialize(self)
   for _, option in ipairs(settings) do
     if db[option[1]] == nil then db[option[1]] = option[3] end
   end
+  if not ns.Theme.entries[db.skin] then db.skin = 1 end
   db.trinketPanelSize = math.min(160, math.max(70, db.trinketPanelSize))
-  db.hiddenTrinkets = db.hiddenTrinkets or {}
   ns.db = db
 
   if api then

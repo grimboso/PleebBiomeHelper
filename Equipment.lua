@@ -180,7 +180,6 @@ local function PositionNotices()
     end
   end
 end
-if P then PositionNotices = P:Def("PositionNotices", PositionNotices) end
 
 local function ClearNotice(notice)
   if notice.retry then
@@ -197,7 +196,6 @@ local function ClearNotice(notice)
     PositionNotices()
   end
 end
-if P then ClearNotice = P:Def("ClearNotice", ClearNotice) end
 
 local function ShowNotice(notice, heading, lines)
   if not notice.frame then
@@ -228,7 +226,6 @@ local function MeetsRequirements(id)
   local usable = C_PlayerInfo.CanUseItem(id)
   return canaccessvalue(usable) and usable
 end
-if P then MeetsRequirements = P:Def("MeetsRequirements", MeetsRequirements) end
 
 local function AppendSet(lines, set, eligible)
   local equipped, available = 0, {}
@@ -253,7 +250,6 @@ local function AppendSet(lines, set, eligible)
     if sets[id] then lines[#lines + 1] = eligible[id] .. " (" .. required .. "-piece bonus)" end
   end
 end
-if P then AppendSet = P:Def("AppendSet", AppendSet) end
 
 local function Matches(id, keys, zone)
   local rules = bonuses[id]
@@ -264,7 +260,6 @@ local function Matches(id, keys, zone)
   end
   return false
 end
-if P then Matches = P:Def("Matches", Matches) end
 
 Equipment.Matches = Matches
 
@@ -330,43 +325,64 @@ function Equipment.LocationChanged(location)
 end
 if P then Equipment.LocationChanged = P:Def("Equipment.LocationChanged", Equipment.LocationChanged) end
 
-function Equipment.TargetKeys(subtype, raidType, keys)
-  local kind, id = ns.BossTypes.CreatureType("target", raidType)
-  if not canaccessallvalues(kind, id) or not kind or not id then return end
+local targets = CreateFrame("Frame")
+local targetListener
+local keys = {}
 
-  keys = keys or {}
-  keys[1], keys[2] = id, subtype
-  local family = UnitCreatureFamily("target")
-  if canaccessvalue(family) and family and family ~= "" then keys[#keys + 1] = family end
-  if subtype == "Dark Iron Dwarf" then keys[#keys + 1] = "Dwarf" end
-  if id == 7 then
-    local _, race = UnitRace("target")
-    if canaccessvalue(race) and race and race ~= "" then keys[#keys + 1] = race end
-  end
-  return keys, kind
-end
-if P then Equipment.TargetKeys = P:Def("Equipment.TargetKeys", Equipment.TargetKeys) end
-
-local function CheckBoss()
-  bossNotice.retry = nil
-  if not bossEnabled or InCombatLockdown() then return end
-  local exists = UnitExists("target")
-  if not canaccessvalue(exists) or not exists then return end
-  local guid = UnitGUID("target")
-  if not canaccessvalue(guid) or not guid or guid == lastBoss then return end
-  local known, subtype, raidType = ns.BossTypes.Lookup(guid)
+local function EligibleBoss(guid, known)
+  if not canaccessvalue(guid) or not guid or guid == lastBoss then return false end
   if not known then
     local boss = UnitIsBossMob("target")
-    if not canaccessvalue(boss) then return end
+    if not canaccessvalue(boss) then return false end
     if not boss then
       local classification = UnitClassification("target")
-      if not canaccessvalue(classification) or classification ~= "worldboss" then return end
+      if not canaccessvalue(classification) or classification ~= "worldboss" then return false end
     end
   end
   local dead = UnitIsDead("target")
-  if not canaccessvalue(dead) or dead then return end
-  local keys, kind = Equipment.TargetKeys(subtype, raidType)
-  if not keys then return end
+  return canaccessvalue(dead) and not dead
+end
+
+local function UpdateTarget(checkBoss)
+  if checkBoss then bossNotice.retry = nil end
+  local notify = checkBoss and bossEnabled and not InCombatLockdown()
+  if not targetListener and not notify then return end
+
+  wipe(keys)
+  local exists = UnitExists("target")
+  local readable = canaccessvalue(exists)
+  if readable and not exists then
+    if targetListener then targetListener(nil, nil, keys) end
+    return
+  end
+  local guid = UnitGUID("target")
+  local known, subtype, raidType = ns.BossTypes.Lookup(guid)
+  notify = notify and readable and EligibleBoss(guid, known)
+  if not targetListener and not notify then return end
+
+  local kind, id = ns.BossTypes.CreatureType("target", raidType)
+  if not canaccessallvalues(kind, id) then
+    if targetListener then targetListener(kind, nil, keys) end
+    return
+  end
+  local detail = subtype
+  if kind and kind ~= "" then
+    local family = UnitCreatureFamily("target")
+    if not detail then detail = family end
+    local raceName, race
+    if id == 7 then
+      raceName, race = UnitRace("target")
+      if canaccessvalue(detail) and (not detail or detail == "") then detail = raceName end
+    end
+    if readable and id then
+      keys[1], keys[2] = id, subtype
+      if canaccessvalue(family) and family and family ~= "" then keys[#keys + 1] = family end
+      if subtype == "Dark Iron Dwarf" then keys[#keys + 1] = "Dwarf" end
+      if canaccessvalue(race) and race and race ~= "" then keys[#keys + 1] = race end
+    end
+  end
+  if targetListener then targetListener(kind, detail, keys) end
+  if not notify or not keys[1] then return end
   local lines, loading = CollectMatches(keys)
   if loading then
     bossNotice.retry = true
@@ -376,14 +392,12 @@ local function CheckBoss()
     ShowNotice(bossNotice, "|cffc99aff" .. title .. "|r gear in your bags", lines)
   end
 end
-if P then CheckBoss = P:Def("CheckBoss", CheckBoss) end
 
 local function ClearNotices()
   ClearNotice(biomeNotice)
   ClearNotice(bossNotice)
   wipe(unavailable)
 end
-if P then ClearNotices = P:Def("ClearNotices", ClearNotices) end
 
 local function MarkAllBags()
   for bag = 0, NUM_BAG_SLOTS do
@@ -391,7 +405,36 @@ local function MarkAllBags()
     dirty[bag] = true
   end
 end
-if P then MarkAllBags = P:Def("MarkAllBags", MarkAllBags) end
+
+local function OnTargetEvent(_, event)
+  if event == "PLAYER_TARGET_CHANGED" then
+    if bossNotice.retry or bossNotice.timer then ClearNotice(bossNotice) end
+    UpdateTarget(true)
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    if biomeEnabled or bossEnabled then
+      ClearNotices()
+      lastBoss = nil
+      MarkAllBags()
+    end
+    UpdateTarget(true)
+  else
+    UpdateTarget(false)
+  end
+end
+if P then OnTargetEvent = P:Def("OnTargetEvent", OnTargetEvent) end
+targets:SetScript("OnEvent", OnTargetEvent)
+
+local function ConfigureTargetEvents()
+  targets:UnregisterAllEvents()
+  if targetListener or bossEnabled or biomeEnabled then targets:RegisterEvent("PLAYER_ENTERING_WORLD") end
+  if targetListener or bossEnabled then targets:RegisterEvent("PLAYER_TARGET_CHANGED") end
+  if targetListener then
+    targets:RegisterUnitEvent("UNIT_NAME_UPDATE", "target")
+    targets:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
+    targets:RegisterEvent("PLAYER_REGEN_DISABLED")
+    targets:RegisterEvent("PLAYER_REGEN_ENABLED")
+  end
+end
 
 local function OnEquipmentEvent(_, event, id, success)
   if event == "PLAYER_REGEN_DISABLED" then
@@ -399,27 +442,19 @@ local function OnEquipmentEvent(_, event, id, success)
   elseif event == "PLAYER_REGEN_ENABLED" then
     lastBoss = nil
     RefreshBags()
-  elseif event == "PLAYER_ENTERING_WORLD" then
-    ClearNotices()
-    lastBoss = nil
-    MarkAllBags()
-    if bossEnabled then CheckBoss() end
   elseif event == "BAG_UPDATE" then
     if canaccessvalue(id) and bags[id] then dirty[id] = true end
   elseif event == "BAG_UPDATE_DELAYED" then
     RefreshBags()
   elseif event == "PLAYER_EQUIPMENT_CHANGED" then
     ClearNotices()
-  elseif event == "PLAYER_TARGET_CHANGED" then
-    ClearNotice(bossNotice)
-    CheckBoss()
   elseif event == "ITEM_DATA_LOAD_RESULT" and canaccessallvalues(id, success) and waiting[id] then
     waiting[id] = nil
     if not success then unavailable[id] = true end
     if next(waiting) then return end
     events:UnregisterEvent("ITEM_DATA_LOAD_RESULT")
     if biomeNotice.retry then Equipment.LocationChanged(biomeNotice.retry) end
-    if bossNotice.retry then CheckBoss() end
+    if bossNotice.retry then UpdateTarget(true) end
   end
 end
 if P then OnEquipmentEvent = P:Def("OnEquipmentEvent", OnEquipmentEvent) end
@@ -501,7 +536,6 @@ local function MergeLocation(zoneChange)
     ClearNotice(biomeNotice)
   end
 end
-if P then MergeLocation = P:Def("MergeLocation", MergeLocation) end
 
 -- Only a positive aura match can supplement the map. Some bonuses are conditional.
 local function VerifyBonuses(zoneChange)
@@ -526,7 +560,6 @@ local function VerifyBonuses(zoneChange)
     MergeLocation(zoneChange)
   end
 end
-if P then VerifyBonuses = P:Def("VerifyBonuses", VerifyBonuses) end
 
 local function MapChanged(location)
   mapped = location
@@ -552,7 +585,6 @@ local function WatchEquipped()
     verifier:UnregisterEvent("UNIT_AURA")
   end
 end
-if P then WatchEquipped = P:Def("WatchEquipped", WatchEquipped) end
 
 local function OnVerificationEvent(_, event)
   if event == "PLAYER_REGEN_DISABLED" then
@@ -590,14 +622,16 @@ local function ConfigureVerification()
     wipe(announced)
   end
 end
-if P then ConfigureVerification = P:Def("ConfigureVerification", ConfigureVerification) end
 
-function Equipment.SetPanelListener(listener)
-  panelListener = listener
+function Equipment.SetPanelListeners(listener, onTarget)
+  panelListener, targetListener = listener, onTarget
+  ConfigureTargetEvents()
   ConfigureVerification()
-  if listener then listener(effective) end
+  if listener then
+    listener(effective)
+    UpdateTarget(false)
+  end
 end
-if P then Equipment.SetPanelListener = P:Def("Equipment.SetPanelListener", Equipment.SetPanelListener) end
 
 function Equipment.Configure(db)
   local biome = db and db.biomeEquipmentReminders
@@ -607,6 +641,7 @@ function Equipment.Configure(db)
   local running = biomeEnabled or bossEnabled
   ClearNotices()
   biomeEnabled, bossEnabled, trinketsOnly, lastBoss = biome, boss, trinkets, nil
+  ConfigureTargetEvents()
   if not biome and not boss then
     ConfigureVerification()
     events:UnregisterAllEvents()
@@ -616,7 +651,6 @@ function Equipment.Configure(db)
     return
   end
   if not running then
-    events:RegisterEvent("PLAYER_ENTERING_WORLD")
     events:RegisterEvent("PLAYER_REGEN_DISABLED")
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:RegisterEvent("BAG_UPDATE")
@@ -625,11 +659,6 @@ function Equipment.Configure(db)
     MarkAllBags()
   end
   ConfigureVerification()
-  if boss then
-    events:RegisterEvent("PLAYER_TARGET_CHANGED")
-    CheckBoss()
-  else
-    events:UnregisterEvent("PLAYER_TARGET_CHANGED")
-  end
+  if boss then UpdateTarget(true) end
 end
 if P then Equipment.Configure = P:Def("Equipment.Configure", Equipment.Configure) end

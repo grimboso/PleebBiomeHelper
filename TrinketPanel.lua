@@ -3,16 +3,20 @@ if not ns.Client.IsForever then return end
 
 local P = ns.Pleebug and ns.Pleebug:DropIn({})
 local moverKey = "panel"
-local width, height = 276, 54
+local Theme = ns.Theme
+local width, height = Theme.width, Theme.height
+local skin
 local panel, body, biome, mob, menu, hint, dragPreview
+local equippedTooltip
 local equipped, choices, bags = {}, {}, {}
 local pending, incompleteBags, requested = {}, {}, {}
 local location
-local targetKeys = {}
+local targetKeys, revision = {}, 0
+local lastKind, lastDetail
 local profile, enabled, closeTimer, hovered, destination
 local slotHints = {
-  [13] = "Replace left trinket    •    Alt: hide/show",
-  [14] = "Replace right trinket    •    Alt: hide/show",
+  [13] = "Replace left trinket",
+  [14] = "Replace right trinket",
 }
 local scale = 1
 local afterCombat
@@ -21,7 +25,6 @@ local function PanelPoint()
   local pos = profile.trinketPanelPosition
   return "CENTER", UIParent, "CENTER", pos and pos.x or 0, pos and pos.y or -160
 end
-if P then PanelPoint = P:Def("PanelPoint", PanelPoint) end
 
 local function PlacePanel()
   panel:ClearAllPoints()
@@ -30,11 +33,17 @@ end
 if P then PlacePanel = P:Def("PlacePanel", PlacePanel) end
 
 local function Highlight(button, id)
-  local matches = id and ((location and ns.Equipment.Matches(id, location.keys, location.zone))
-    or ns.Equipment.Matches(id, targetKeys))
-  button.match:SetShown(matches or false)
+  local changed = button.matchID ~= id
+  if changed or button.matchLocation ~= location then
+    button.matchID, button.matchLocation = id, location
+    button.biomeMatch = id and location and ns.Equipment.Matches(id, location.keys, location.zone)
+  end
+  if changed or button.targetRevision ~= revision then
+    button.targetRevision = revision
+    button.targetMatch = id and targetKeys[1] and ns.Equipment.Matches(id, targetKeys)
+  end
+  Theme.SetMatch(button, button.biomeMatch or button.targetMatch or false)
 end
-if P then Highlight = P:Def("Highlight", Highlight) end
 
 local function RefreshHighlights()
   for slot = 13, 14 do Highlight(equipped[slot], equipped[slot].itemID) end
@@ -44,26 +53,58 @@ local function RefreshHighlights()
     end
   end
 end
-if P then RefreshHighlights = P:Def("RefreshHighlights", RefreshHighlights) end
 
-local function UpdateTarget()
-  wipe(targetKeys)
-  local exists = UnitExists("target")
-  if canaccessvalue(exists) and not exists then
-    mob:SetText("|cff858994Mob type|r")
+local function UpdateTarget(kind, detail, keys)
+  if not canaccessvalue(kind) then
+    lastKind, lastDetail = nil, nil
+    mob:SetText(kind)
+  elseif not canaccessvalue(detail) then
+    lastKind, lastDetail = nil, nil
+    mob:SetFormattedText("%s  %s", kind, detail)
   else
-    ns.BossTypes.SetCreatureText(mob, "target", "|cff858994Mob type|r")
-    if canaccessvalue(exists) and not InCombatLockdown() then
-      local _, subtype, raidType = ns.BossTypes.Lookup(UnitGUID("target"))
-      ns.Equipment.TargetKeys(subtype, raidType, targetKeys)
+    if not kind or kind == "" then kind = "|cff858994Mob type|r" end
+    if kind ~= lastKind or detail ~= lastDetail then
+      lastKind, lastDetail = kind, detail
+      if detail and detail ~= "" and detail ~= kind then
+        mob:SetFormattedText("%s · %s", kind, detail)
+      else
+        mob:SetText(kind)
+      end
     end
   end
+
+  local changed = #keys ~= #targetKeys
+  if not changed then
+    for i = 1, #keys do
+      if keys[i] ~= targetKeys[i] then changed = true break end
+    end
+  end
+  if not changed then return end
+  wipe(targetKeys)
+  for i = 1, #keys do targetKeys[i] = keys[i] end
+  -- Hidden selector buttons can skip multiple target changes before reuse.
+  revision = revision + 1
   RefreshHighlights()
 end
-if P then UpdateTarget = P:Def("UpdateTarget", UpdateTarget) end
 
-local function UpdateEquipped()
-  for slot = 13, 14 do
+local function UpdateCooldown(button)
+  local start, duration, enabled
+  if button.slot then
+    start, duration, enabled = GetInventoryItemCooldown("player", button.slot)
+  else
+    local item = button.item
+    start, duration, enabled = C_Container.GetContainerItemCooldown(item.bag, item.slot)
+  end
+  -- CooldownFrame_Set compares all three values before drawing the swipe.
+  if canaccessallvalues(start, duration, enabled) and start and duration then
+    CooldownFrame_Set(button.cooldown, start, duration, enabled)
+  else
+    button.cooldown:Clear()
+  end
+end
+
+local function UpdateEquipped(changedSlot)
+  for slot = changedSlot or 13, changedSlot or 14 do
     local texture = GetInventoryItemTexture("player", slot)
     local button = equipped[slot]
     local id = GetInventoryItemID("player", slot)
@@ -71,9 +112,9 @@ local function UpdateEquipped()
     Highlight(button, button.itemID)
     button.icon:SetTexture(texture)
     button.empty:SetShown(canaccessvalue(texture) and not texture)
+    UpdateCooldown(button)
   end
 end
-if P then UpdateEquipped = P:Def("UpdateEquipped", UpdateEquipped) end
 
 local function CancelClose()
   if closeTimer then
@@ -81,21 +122,21 @@ local function CancelClose()
     closeTimer = nil
   end
 end
-if P then CancelClose = P:Def("CancelClose", CancelClose) end
 
 local function HideTooltip()
-  if hovered and GameTooltip:IsOwned(hovered) then GameTooltip:Hide() end
+  if hovered then
+    local tooltip = hovered.slot and equippedTooltip or GameTooltip
+    if tooltip:IsOwned(hovered) then tooltip:Hide() end
+  end
   hovered = nil
 end
-if P then HideTooltip = P:Def("HideTooltip", HideTooltip) end
 
 local function CloseMenu()
   CancelClose()
   HideTooltip()
   menu:Hide()
-  if destination then equipped[destination]:UnlockHighlight() end
+  if destination then Theme.Select(equipped[destination], skin, false) end
   destination = nil
-  panel:UnregisterEvent("MODIFIER_STATE_CHANGED")
   panel:UnregisterEvent("BAG_UPDATE_DELAYED")
   panel:UnregisterEvent("ITEM_DATA_LOAD_RESULT")
   wipe(pending)
@@ -118,11 +159,13 @@ end
 if P then Leave = P:Def("Leave", Leave) end
 
 local function PlaceTooltip()
-  if not hovered or not GameTooltip:IsOwned(hovered) or not GameTooltip:IsShown() then return end
+  if not hovered then return end
+  local tooltip = hovered.slot and equippedTooltip or GameTooltip
+  if not tooltip:IsOwned(hovered) or not tooltip:IsShown() then return end
   local x, top, bottom = panel:GetCenter(), panel:GetTop(), panel:GetBottom()
   local sw, sh = UIParent:GetSize()
-  local uiScale, tipScale = UIParent:GetEffectiveScale(), GameTooltip:GetEffectiveScale()
-  local w, h = GameTooltip:GetSize()
+  local uiScale, tipScale = UIParent:GetEffectiveScale(), tooltip:GetEffectiveScale()
+  local w, h = tooltip:GetSize()
   if not canaccessallvalues(x, top, bottom, sw, sh, uiScale, tipScale, w, h)
     or not x or not top or not bottom or not w or not h then return end
   if menu:IsShown() then
@@ -132,22 +175,24 @@ local function PlaceTooltip()
     bottom = math.min(bottom, mb * ms / uiScale)
   end
 
-  -- Comparison boxes share the main tooltip's top edge. Their headers sit above it.
   local ratio = tipScale / uiScale
   local left, right, tallest, header = w * ratio / 2, w * ratio / 2, h * ratio, 0
-  for _, tip in ipairs(GameTooltip.shoppingTooltips) do
-    if tip:IsShown() and tip:IsOwned(GameTooltip) then
-      local tw, th = tip:GetSize()
-      local ts, title = tip:GetEffectiveScale(), tip.CompareHeader:GetHeight()
-      local tx, mainX = tip:GetCenter(), GameTooltip:GetCenter()
-      if not canaccessallvalues(tw, th, ts, title, tx, mainX) then return end
-      local factor = ts / uiScale
-      tallest = math.max(tallest, th * factor)
-      header = math.max(header, title * factor)
-      if tx and mainX and tx * ts < mainX * tipScale then
-        left = left + tw * factor
-      else
-        right = right + tw * factor
+  if not hovered.slot then
+    -- Comparison headers extend above the main tooltip.
+    for _, tip in ipairs(GameTooltip.shoppingTooltips) do
+      if tip:IsShown() and tip:IsOwned(GameTooltip) then
+        local tw, th = tip:GetSize()
+        local ts, title = tip:GetEffectiveScale(), tip.CompareHeader:GetHeight()
+        local tx, mainX = tip:GetCenter(), tooltip:GetCenter()
+        if not canaccessallvalues(tw, th, ts, title, tx, mainX) then return end
+        local factor = ts / uiScale
+        tallest = math.max(tallest, th * factor)
+        header = math.max(header, title * factor)
+        if tx and mainX and tx * ts < mainX * tipScale then
+          left = left + tw * factor
+        else
+          right = right + tw * factor
+        end
       end
     end
   end
@@ -173,27 +218,32 @@ local function PlaceTooltip()
     end
   end
   x = math.max(left, math.min(center, sw - right))
-  GameTooltip:ClearAllPoints()
-  GameTooltip:SetPoint("TOP", UIParent, "BOTTOMLEFT", x / ratio, y / ratio)
+  tooltip:ClearAllPoints()
+  tooltip:SetPoint("TOP", UIParent, "BOTTOMLEFT", x / ratio, y / ratio)
 end
 if P then PlaceTooltip = P:Def("PlaceTooltip", PlaceTooltip) end
 
 local function Tooltip(button)
+  HideTooltip()
   hovered = button
-  GameTooltip:SetOwner(button, "ANCHOR_NONE")
-  GameTooltip:ClearAllPoints()
-  GameTooltip:SetPoint("BOTTOM", UIParent, "CENTER")
+  local tooltip = button.slot and equippedTooltip or GameTooltip
+  tooltip:SetOwner(button, "ANCHOR_NONE")
+  tooltip:ClearAllPoints()
+  tooltip:SetPoint("BOTTOM", UIParent, "CENTER")
   if button.slot then
-    GameTooltip:SetInventoryItem("player", button.slot)
-    GameTooltip:AddLine("Right-click to use an active trinket", 1, 0.82, 0)
-    if InCombatLockdown() then GameTooltip:AddLine("Cannot swap in combat", 0.75, 0.8, 0.9) end
+    tooltip:SetInventoryItem("player", button.slot)
+    tooltip:AddLine("Right-click to use an active trinket", 1, 0.82, 0)
+    if InCombatLockdown() then
+      tooltip:AddLine("Cannot swap in combat", 0.75, 0.8, 0.9)
+    else
+      tooltip:AddLine("Hold Alt to swap trinkets", 0.75, 0.8, 0.9)
+    end
   else
     local item = button.item
-    GameTooltip:SetBagItem(item.bag, item.slot)
-    GameTooltip:AddLine(slotHints[destination], 1, 0.82, 0)
-    GameTooltip:AddLine(profile.hiddenTrinkets[item.id] and "Alt-click to restore" or "Alt-click to hide", 0.75, 0.8, 0.9)
+    tooltip:SetBagItem(item.bag, item.slot)
+    tooltip:AddLine(slotHints[destination], 1, 0.82, 0)
   end
-  GameTooltip:Show()
+  tooltip:Show()
   PlaceTooltip()
 end
 if P then Tooltip = P:Def("Tooltip", Tooltip) end
@@ -237,15 +287,6 @@ local function Choose(button)
   local info = C_Container.GetContainerItemInfo(item.bag, item.slot)
   if not canaccessvalue(info) or not info or not canaccessallvalues(info.hyperlink, info.isLocked)
     or info.hyperlink ~= item.link or info.isLocked then return end
-  if IsAltKeyDown() then
-    local hidden = profile.hiddenTrinkets
-    hidden[item.id] = not hidden[item.id] or nil
-    for _, choice in ipairs(choices) do
-      if choice.item and choice.item.id == item.id then choice:SetAlpha(hidden[item.id] and 0.4 or 1) end
-    end
-    Tooltip(button)
-    return
-  end
   local usable = C_PlayerInfo.CanUseItem(item.id)
   if not canaccessvalue(usable) or not usable then return end
   C_Item.EquipItemByName(item.link, destination)
@@ -255,24 +296,6 @@ if P then Choose = P:Def("Choose", Choose) end
 
 local function NewIcon(parent, slot)
   local button = CreateFrame("Button", nil, parent, slot and "SecureActionButtonTemplate" or nil)
-  button:SetSize(34, 34)
-  local back = button:CreateTexture(nil, "BACKGROUND")
-  back:SetAllPoints()
-  back:SetColorTexture(0.22, 0.24, 0.29, 1)
-  local icon = button:CreateTexture(nil, "ARTWORK")
-  icon:SetPoint("TOPLEFT", 1, -1)
-  icon:SetPoint("BOTTOMRIGHT", -1, 1)
-  icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-  button.icon = icon
-  local match = button:CreateTexture(nil, "BORDER")
-  match:SetPoint("TOPLEFT", -1, 1)
-  match:SetPoint("BOTTOMRIGHT", 1, -1)
-  match:SetColorTexture(0.25, 1, 0.48, 0.95)
-  match:Hide()
-  button.match = match
-  local glow = button:CreateTexture(nil, "HIGHLIGHT")
-  glow:SetAllPoints()
-  glow:SetColorTexture(1, 1, 1, 0.22)
   button:SetScript("OnLeave", Leave)
   if slot then
     -- Resolve the equipped item at click time, including after a swap.
@@ -292,41 +315,41 @@ local function NewIcon(parent, slot)
       Tooltip(self)
     end)
   end
+  Theme.CreateIcon(button, skin)
+  local cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+  cooldown:SetAllPoints(button.icon)
+  cooldown:EnableMouse(false)
+  cooldown:SetHideCountdownNumbers(false)
+  button.cooldown = cooldown
   return button
 end
-if P then NewIcon = P:Def("NewIcon", NewIcon) end
 
 local function Populate()
   if not destination or InCombatLockdown() then return end
   local count = 0
-  -- Append hidden items so pressing Alt keeps the visible choices under the pointer.
-  for pass = 1, IsAltKeyDown() and 2 or 1 do
-    for bag = 0, NUM_BAG_SLOTS do
-      for _, item in ipairs(bags[bag] or ReadBag(bag)) do
-        local hidden = profile.hiddenTrinkets[item.id] == true
-        if hidden == (pass == 2) then
-          count = count + 1
-          local button = choices[count]
-          if not button then
-            button = NewIcon(menu)
-            choices[count] = button
-            local index = count - 1
-            button:SetPoint("TOPLEFT", 7 + (index % 7) * 38, -7 - math.floor(index / 7) * 38)
-          end
-          button.item = item
-          button.icon:SetTexture(item.icon)
-          Highlight(button, item.id)
-          button:SetAlpha(hidden and 0.4 or 1)
-          button:Show()
-        end
+  for bag = 0, NUM_BAG_SLOTS do
+    for _, item in ipairs(bags[bag] or ReadBag(bag)) do
+      count = count + 1
+      local button = choices[count]
+      if not button then
+        button = NewIcon(menu)
+        choices[count] = button
+        local index = count - 1
+        button:SetPoint("TOPLEFT", 7 + (index % 7) * 38, -7 - math.floor(index / 7) * 38)
       end
+      button.item = item
+      button.icon:SetTexture(item.icon)
+      Highlight(button, item.id)
+      UpdateCooldown(button)
+      button:Show()
     end
   end
   for i = count + 1, #choices do
     choices[i].item = nil
+    choices[i].cooldown:Clear()
     choices[i]:Hide()
   end
-  hint:SetText(count > 0 and slotHints[destination] or "No trinkets shown   •   Hold Alt")
+  hint:SetText(count > 0 and slotHints[destination] or "No trinkets in bags")
   menu:SetHeight(30 + math.ceil(count / 7) * 38)
   if hovered and hovered.slot then
     PlaceTooltip()
@@ -338,17 +361,17 @@ if P then Populate = P:Def("Populate", Populate) end
 
 local function EnterEquipped(button)
   CancelClose()
-  if InCombatLockdown() then
+  if InCombatLockdown() or not IsAltKeyDown() then
+    if menu:IsShown() then CloseMenu() end
     Tooltip(button)
     return
   end
-  if destination then equipped[destination]:UnlockHighlight() end
+  if destination then Theme.Select(equipped[destination], skin, false) end
   destination = button.slot
-  button:LockHighlight()
+  Theme.Select(button, skin, true)
   if menu:IsShown() then
     if choices[1] and choices[1].item then hint:SetText(slotHints[destination]) end
   else
-    panel:RegisterEvent("MODIFIER_STATE_CHANGED")
     panel:RegisterEvent("BAG_UPDATE_DELAYED")
     Populate()
     menu:ClearAllPoints()
@@ -365,7 +388,16 @@ end
 if P then EnterEquipped = P:Def("EnterEquipped", EnterEquipped) end
 
 local function OnEvent(_, event, arg, success)
-  if event == "BAG_UPDATE" then
+  if event == "BAG_UPDATE_COOLDOWN" then
+    UpdateCooldown(equipped[13])
+    UpdateCooldown(equipped[14])
+    if menu:IsShown() then
+      for _, button in ipairs(choices) do
+        if not button.item then break end
+        UpdateCooldown(button)
+      end
+    end
+  elseif event == "BAG_UPDATE" then
     if canaccessvalue(arg) and arg then bags[arg] = nil end
   elseif event == "ITEM_DATA_LOAD_RESULT" then
     if not canaccessallvalues(arg, success) or not pending[arg] then return end
@@ -376,49 +408,26 @@ local function OnEvent(_, event, arg, success)
   elseif event == "BAG_UPDATE_DELAYED" then
     Populate()
   elseif event == "MODIFIER_STATE_CHANGED" then
-    if canaccessvalue(arg) and (arg == "LALT" or arg == "RALT") then Populate() end
+    if not canaccessvalue(arg) or (arg ~= "LALT" and arg ~= "RALT") then return end
+    if InCombatLockdown() then return end
+    if hovered and hovered.slot then EnterEquipped(hovered) end
   elseif event == "PLAYER_REGEN_DISABLED" then
     CloseMenu()
-    wipe(targetKeys)
-    RefreshHighlights()
   elseif event == "PLAYER_EQUIPMENT_CHANGED" then
-    if canaccessvalue(arg) and equipped[arg] then UpdateEquipped() end
+    if canaccessvalue(arg) and equipped[arg] then UpdateEquipped(arg) end
   elseif event == "PLAYER_ENTERING_WORLD" then
     CloseMenu()
     wipe(bags)
     UpdateEquipped()
-    UpdateTarget()
-  else
-    UpdateTarget()
   end
 end
 if P then OnEvent = P:Def("OnEvent", OnEvent) end
 
-local function Background(frame)
-  local bg = frame:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(0.035, 0.043, 0.06, 0.92)
-end
-if P then Background = P:Def("Background", Background) end
-
-local function Label(y)
-  local text = body:CreateFontString(nil, "OVERLAY")
-  if ns.ApplyFont then
-    ns.ApplyFont(text, "body", 13, "OUTLINE", "qualityOfLife")
-  else
-    text:SetFontObject(GameFontHighlight)
-  end
-  text:SetPoint("LEFT", 10, y)
-  text:SetJustifyH("LEFT")
-  text:SetWordWrap(false)
-  text:SetWidth(180)
-  return text
-end
-if P then Label = P:Def("Label", Label) end
-
 local function DrawPanelBiome(current)
-  location = current
-  RefreshHighlights()
+  if location ~= current then
+    location = current
+    RefreshHighlights()
+  end
   biome:SetTextScale(1)
   biome:SetText(location and location.text or "|cff858994Biome|r")
   local size, limit = biome:GetUnboundedStringWidth(), biome:GetWidth()
@@ -452,15 +461,14 @@ local function Build()
   panel = CreateFrame("Frame", nil, UIParent)
   panel:SetClampedToScreen(true)
   panel:SetScript("OnEvent", OnEvent)
+  equippedTooltip = CreateFrame("GameTooltip", "PleebBiomeHelperEquippedTooltip", UIParent, "GameTooltipTemplate")
   hooksecurefunc(TooltipComparisonManager, "AnchorShoppingTooltips", function()
-    if hovered then PlaceTooltip() end
+    if hovered and not hovered.slot then PlaceTooltip() end
   end)
-  body = CreateFrame("Frame", nil, panel)
-  body:SetSize(width, height)
+  body = Theme.CreateBody(panel)
   body:SetPoint("CENTER")
-  Background(body)
-  biome, mob = Label(10), Label(-10)
-  menu = CreateFrame("Frame", nil, body)
+  biome, mob = body.biome, body.mob
+  menu = Theme.CreateSurface(body)
   menu:SetFrameStrata("DIALOG")
   menu:SetClampedToScreen(true)
   menu:SetWidth(width)
@@ -468,7 +476,6 @@ local function Build()
   menu:SetScript("OnEnter", CancelClose)
   menu:SetScript("OnLeave", Leave)
   menu:Hide()
-  Background(menu)
   hint = menu:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   hint:SetPoint("BOTTOM", 0, 7)
   for slot = 13, 14 do
@@ -527,7 +534,8 @@ end
 if P then ApplyAfterCombat = P:Def("ApplyAfterCombat", ApplyAfterCombat) end
 
 function ns.ApplyTrinketPanel(q)
-  if profile == q and enabled == q.trinketPanel and scale == q.trinketPanelSize / 100 then
+  local sameLayout = profile == q and enabled == q.trinketPanel and scale == q.trinketPanelSize / 100
+  if sameLayout and skin == q.skin then
     if afterCombat then
       afterCombat:Unregister()
       afterCombat = nil
@@ -552,14 +560,28 @@ function ns.ApplyTrinketPanel(q)
       panel:Hide()
       if dragPreview then dragPreview:Hide() end
       wipe(bags)
-      ns.Equipment.SetPanelListener(nil)
-      location = nil
+      ns.Equipment.SetPanelListeners(nil, nil)
+      location, lastKind, lastDetail = nil, nil, nil
       wipe(targetKeys)
+      revision = revision + 1
       if ns.plugin then ns.plugin:RefreshMover(moverKey) end
     end
     return
   end
-  if not panel then Build() end
+  if skin ~= q.skin then
+    skin = q.skin
+    if panel then
+      for _, button in pairs(equipped) do Theme.ApplyIcon(button, skin) end
+      for _, button in ipairs(choices) do Theme.ApplyIcon(button, skin) end
+      if destination then Theme.Select(equipped[destination], skin, true) end
+    else
+      Build()
+    end
+    Theme.ApplyBody(body, skin)
+    Theme.ApplyMenu(menu, hint, skin)
+    if not starting then DrawPanelBiome(location) end
+    if sameLayout then return end
+  end
   CloseMenu()
   body:SetScale(scale)
   panel:SetSize(width * scale, height * scale)
@@ -573,16 +595,13 @@ function ns.ApplyTrinketPanel(q)
   end
   if starting then
     panel:RegisterEvent("PLAYER_ENTERING_WORLD")
-    panel:RegisterEvent("PLAYER_TARGET_CHANGED")
-    panel:RegisterUnitEvent("UNIT_NAME_UPDATE", "target")
-    panel:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
     panel:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
     panel:RegisterEvent("PLAYER_REGEN_DISABLED")
-    panel:RegisterEvent("PLAYER_REGEN_ENABLED")
+    panel:RegisterEvent("MODIFIER_STATE_CHANGED")
     panel:RegisterEvent("BAG_UPDATE")
-    ns.Equipment.SetPanelListener(DrawPanelBiome)
+    panel:RegisterEvent("BAG_UPDATE_COOLDOWN")
+    ns.Equipment.SetPanelListeners(DrawPanelBiome, UpdateTarget)
     UpdateEquipped()
-    UpdateTarget()
     panel:Show()
   end
 end

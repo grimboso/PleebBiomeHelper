@@ -1,7 +1,6 @@
 local _, ns = ...
 if not ns.Client.IsForever then return end
 if ns.BossTypes then return end
-local P = ns.Pleebug and ns.Pleebug:DropIn({})
 
 local BossTypes = {}
 ns.BossTypes = BossTypes
@@ -123,7 +122,6 @@ local function ResolveBoss(guid)
   if entry == true then return true end
   if entry then return true, entry end
 end
-if P then ResolveBoss = P:Def("ResolveBoss", ResolveBoss) end
 
 -- Only the public GUID and static database result are reusable across consumers.
 local lastGUID, lastKnown, lastSubtype, lastTypeID
@@ -135,7 +133,6 @@ function BossTypes.Lookup(guid)
   end
   return lastKnown, lastSubtype, lastTypeID
 end
-if P then BossTypes.Lookup = P:Def("BossTypes.Lookup", BossTypes.Lookup) end
 
 function BossTypes.CreatureType(unit, raidType)
   local kind, id = UnitCreatureType(unit)
@@ -144,32 +141,3 @@ function BossTypes.CreatureType(unit, raidType)
   end
   return kind, id
 end
-if P then BossTypes.CreatureType = P:Def("BossTypes.CreatureType", BossTypes.CreatureType) end
-
-function BossTypes.SetCreatureText(label, unit, empty)
-  local _, detail, raidType = BossTypes.Lookup(UnitGUID(unit))
-  local kind, id = BossTypes.CreatureType(unit, raidType)
-  if not canaccessallvalues(kind, id) then
-    label:SetText(kind)
-    return
-  end
-  if not kind or kind == "" then
-    label:SetText(empty)
-    return
-  end
-
-  if not detail then
-    detail = UnitCreatureFamily(unit)
-    if id == 7 and canaccessvalue(detail) and (not detail or detail == "") then
-      detail = UnitRace(unit)
-    end
-  end
-  if not canaccessvalue(detail) then
-    label:SetFormattedText("%s  %s", kind, detail)
-  elseif detail and detail ~= "" and detail ~= kind then
-    label:SetFormattedText("%s · %s", kind, detail)
-  else
-    label:SetText(kind)
-  end
-end
-if P then BossTypes.SetCreatureText = P:Def("BossTypes.SetCreatureText", BossTypes.SetCreatureText) end
