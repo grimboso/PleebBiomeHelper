@@ -374,8 +374,10 @@ local function UpdateTarget(checkBoss)
       raceName, race = UnitRace("target")
       if canaccessvalue(detail) and (not detail or detail == "") then detail = raceName end
     end
-    if readable and id then
-      keys[1], keys[2] = id, subtype
+    -- A boss identified by a readable GUID already has a verified type.
+    local matchType = raidType or (readable and id)
+    if matchType then
+      keys[1], keys[2] = matchType, subtype
       if canaccessvalue(family) and family and family ~= "" then keys[#keys + 1] = family end
       if subtype == "Dark Iron Dwarf" then keys[#keys + 1] = "Dwarf" end
       if canaccessvalue(race) and race and race ~= "" then keys[#keys + 1] = race end
