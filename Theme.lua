@@ -77,7 +77,7 @@ function Theme.ApplySurface(frame, index)
   frame.fill:SetShown(skin.background ~= nil)
   if skin.background then frame.fill:SetColorTexture(unpack(skin.background)) end
   frame.canvas:SetShown(index == 2)
-  if index == 2 then SizeCanvas(frame) end
+  SizeCanvas(frame)
   frame.slate:SetShown(index == 4)
   frame.grain:SetShown(index == 3)
   frame:SetBackdrop(skin.edge)

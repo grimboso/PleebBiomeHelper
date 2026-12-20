@@ -308,7 +308,7 @@ local function CollectMatches(keys, zone)
 end
 if P then CollectMatches = P:Def("CollectMatches", CollectMatches) end
 
-function Equipment.LocationChanged(location)
+local function LocationChanged(location)
   if not biomeEnabled then return end
   ClearNotice(biomeNotice)
   if not location or InCombatLockdown() then return end
@@ -323,7 +323,7 @@ function Equipment.LocationChanged(location)
     ShowNotice(biomeNotice, heading, lines)
   end
 end
-if P then Equipment.LocationChanged = P:Def("Equipment.LocationChanged", Equipment.LocationChanged) end
+if P then LocationChanged = P:Def("Equipment.LocationChanged", LocationChanged) end
 
 local targets = CreateFrame("Frame")
 local targetListener
@@ -453,7 +453,7 @@ local function OnEquipmentEvent(_, event, id, success)
     if not success then unavailable[id] = true end
     if next(waiting) then return end
     events:UnregisterEvent("ITEM_DATA_LOAD_RESULT")
-    if biomeNotice.retry then Equipment.LocationChanged(biomeNotice.retry) end
+    if biomeNotice.retry then LocationChanged(biomeNotice.retry) end
     if bossNotice.retry then UpdateTarget(true) end
   end
 end
@@ -531,7 +531,7 @@ local function MergeLocation(zoneChange)
   if not zoneChange and previous == effective then return end
   if panelListener then panelListener(effective) end
   if zoneChange or added then
-    Equipment.LocationChanged(effective)
+    LocationChanged(effective)
   elseif biomeNotice.retry or biomeNotice.timer then
     ClearNotice(biomeNotice)
   end
@@ -634,9 +634,9 @@ function Equipment.SetPanelListeners(listener, onTarget)
 end
 
 function Equipment.Configure(db)
-  local biome = db and db.biomeEquipmentReminders
-  local boss = db and db.bossEquipmentReminders
-  local trinkets = db and db.equipmentTrinketsOnly
+  local biome = db.biomeEquipmentReminders
+  local boss = db.bossEquipmentReminders
+  local trinkets = db.equipmentTrinketsOnly
   if biome == biomeEnabled and boss == bossEnabled and trinkets == trinketsOnly then return end
   local running = biomeEnabled or bossEnabled
   ClearNotices()

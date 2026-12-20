@@ -409,7 +409,6 @@ local function OnEvent(_, event, arg, success)
     Populate()
   elseif event == "MODIFIER_STATE_CHANGED" then
     if not canaccessvalue(arg) or (arg ~= "LALT" and arg ~= "RALT") then return end
-    if InCombatLockdown() then return end
     if hovered and hovered.slot then EnterEquipped(hovered) end
   elseif event == "PLAYER_REGEN_DISABLED" then
     CloseMenu()
