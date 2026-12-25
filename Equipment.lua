@@ -531,6 +531,9 @@ local function MergeLocation(zoneChange)
     end
   end
   if not zoneChange and previous == effective then return end
+  if ns.Biomes.SetVerifiedLocation then
+    ns.Biomes.SetVerifiedLocation(effective ~= mapped and effective or nil)
+  end
   if panelListener then panelListener(effective) end
   if zoneChange or added then
     LocationChanged(effective)
@@ -615,6 +618,7 @@ local function ConfigureVerification()
     WatchEquipped()
     VerifyBonuses(false)
   else
+    if ns.Biomes.SetVerifiedLocation then ns.Biomes.SetVerifiedLocation(nil) end
     ns.Biomes.Unsubscribe(MapChanged)
     verifier:UnregisterAllEvents()
     mapped, effective = nil, nil
